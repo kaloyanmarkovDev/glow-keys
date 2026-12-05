@@ -366,6 +366,10 @@ let access=null,ledOut=null,midiState='none';
    then RGB = one key per CMD 0x15 frame; palette = CMD 0x71 with at most 3 note/slot pairs.
    Every frame is paced, keys are switched off one by one, and the global 71 00 is never sent. */
 const PAL_SLOT=[1,1,3,3,5,7,7,8,8,9,9,12];
+/* PopuPiano (device name contains "popupiano"): manufacturer 03, 29 keys C3–E5 (MIDI 48–76).
+   CMD 1E uploads a palette (7-bit RGB, slot 0 = off), CMD 20 sets every key's slot in one message. */
+const isPopu=()=>!!(ledOut&&/popupiano/i.test(ledOut.name||''));
+const keyMax=()=>isPopu()?76:83;
 const LED={
   sent:new Map(),want:new Map(),ready:0,next:0,count:0,
   send(a){
@@ -376,6 +380,13 @@ const LED={
   },
   init(){
     if(!ledOut)return;
+    if(isPopu()){
+      const pal=[];for(let i=0;i<24;i++){const c=rgbOf(i%12).map(v=>Math.min(127,Math.round(v/2*(i<12?1:SOFT*1.6))));pal.push(...c)}
+      this.send([0xF0,0x03,0x1E,24,0x01,...pal,0xF7]);
+      this.ready=performance.now()+150;
+      this.sent=new Map();for(let n=48;n<=76;n++)this.sent.set(n,-2);
+      return;
+    }
     this.send([...HDR,0x0F,0x01,0xF7]);
     this.ready=performance.now()+1100;
     this.sent=new Map();for(let n=48;n<=83;n++)this.sent.set(n,-2); /* unknown: clear each key once ready */
@@ -384,6 +395,13 @@ const LED={
   flush(force){
     if(!ledOut||this.paused||performance.now()<this.ready)return;
     if(!force&&this.next-performance.now()>120)return; /* still sending the last batch */
+    if(isPopu()){
+      let diff=false;for(let n=48;n<=76;n++){const w=this.want.has(n)?this.want.get(n):-1;if(w!==(this.sent.has(n)?this.sent.get(n):-1)){diff=true;break}}
+      if(!diff)return;
+      const m=[0xF0,0x03,0x20,29];this.sent=new Map();
+      for(let n=48;n<=76;n++){const w=this.want.has(n)?this.want.get(n):-1;m.push(n-48,w<0?0:w+1);if(w>=0)this.sent.set(n,w)}
+      m.push(0xF7);this.send(m);return;
+    }
     const ch=[];
     for(let n=48;n<=83;n++){let w=this.want.has(n)?this.want.get(n):-1;if(S.settings.proto!=='rgb'&&w>=12)w=-1;const s=this.sent.has(n)?this.sent.get(n):-1;if(w!==s)ch.push([n,w])}
     if(!ch.length)return;
@@ -429,7 +447,7 @@ function scan(){
   const pick=sel.value==='auto'?outs.find(isPK):outs.find(o=>o.id===sel.value);
   const prev=ledOut;ledOut=pick||null;
   if(ledOut&&ledOut!==prev)LED.init();
-  if(ledOut)setConn('lit',`Connected to ${ledOut.name}. Lights are on.`);
+  if(ledOut)setConn('lit',`Connected to ${ledOut.name}${isPopu()?' (PopuPiano: 29 keys, its own light mode, the protocol setting is not needed)':''}. Lights are on.`);
   else if(ins.length)setConn('half',`Keyboard connected (${ins.map(i=>i.name).join(', ')}) but no light output found. Choose one under “Light output”.`);
   else setConn('none','No keyboard found yet. Plug in the PartyKeys with USB (or pair it over Bluetooth) and press Connect.');
 }
@@ -454,6 +472,7 @@ const pressed=new Map(),fx=[],pops=[],bubbles=[],flash=new Map();
 const SKY=Array.from({length:70},()=>({x:Math.random(),y:Math.random(),r:Math.random()*1.6+.3,p:Math.random()*6}));
 const WIN=.3,PERF=.11,LEAD=2.5;
 
+function fitShift(ns){const mx=Math.max(...ns),mn=Math.min(...ns);return mx>keyMax()&&mn-12>=48?-12:0}
 function rangeOf(a,b){let lo=a-pcOf(a),hi=b-pcOf(b)+12;if(hi-lo<12)hi=lo+12;return [lo,hi]}
 function layout(){
   const r=cv.getBoundingClientRect(),d=Math.min(2,window.devicePixelRatio||1);
@@ -485,14 +504,15 @@ const pop=(txt,n,c='#fff')=>{const k=laneOf(n);pops.push({txt,x:k?k.x+k.w/2:W/2,
 /* ----- starting games ----- */
 function startSong(i){
   const lv=LEVELS[i],sec=60/(lv.bpm*SPEEDS[S.settings.speed].f);
-  const notes=[...parseTrack(lv.rh,'R'),...parseTrack(lv.lh,'L')].map(x=>({n:x.n,t:Math.round(x.b*sec*1000)/1000,d:x.d*sec,hand:x.hand,res:null,rt:0}));
+  const raw0=[...parseTrack(lv.rh,'R'),...parseTrack(lv.lh,'L')],sh=fitShift(raw0.map(x=>x.n));
+  const notes=raw0.map(x=>({n:x.n+sh,t:Math.round(x.b*sec*1000)/1000,d:x.d*sec,hand:x.hand,res:null,rt:0}));
   notes.sort((a,b)=>a.t-b.t||a.n-b.n);
   const ns=notes.map(x=>x.n),[lo,hi]=rangeOf(Math.min(...ns),Math.max(...ns));
   G={mode:'song',i,lv,lo,hi,notes,t:-3,wait:lv.exam?false:S.settings.wait,exam:!!lv.exam,score:0,combo:0,maxCombo:0,hits:0,perfect:0,misses:0,mistakes:0,over:false,paused:false,end:Math.max(...notes.map(x=>x.t+x.d)),N:notes.length,idle:0,lastHit:new Map()};
   openGame(lv.title);
 }
 function startQuiz(i){
-  const lv=LEVELS[i],pool=lv.pool.map(parseNote),[lo,hi]=rangeOf(Math.min(...pool),Math.max(...pool));
+  const lv=LEVELS[i],pool0=lv.pool.map(parseNote),pool=pool0.map(n=>n+fitShift(pool0)),[lo,hi]=rangeOf(Math.min(...pool),Math.max(...pool));
   G={mode:'quiz',i,lv,lo,hi,pool,q:0,total:10,cur:null,tries:0,mistakes:0,score:0,combo:0,maxCombo:0,paused:false,over:false,N:10};
   nextQuiz();openGame(lv.title);
 }
@@ -506,7 +526,7 @@ function quizHit(n){
   }else{G.tries++;G.mistakes++;G.combo=0;flash.set(n,performance.now());boop()}
   hud();
 }
-function startFree(){G={mode:'free',lo:48,hi:83,score:0,combo:0,paused:false,over:false,count:0};openGame('Free Play')}
+function startFree(){G={mode:'free',lo:48,hi:isPopu()?76:83,score:0,combo:0,paused:false,over:false,count:0};openGame('Free Play')}
 function startCopy(){
   G={mode:'copy',lo:60,hi:72,pool:[60,62,64,65,67],seq:[],phase:'wait',pt:0,idx:0,round:0,lives:3,score:0,combo:0,paused:false,over:false,msg:'Watch and listen…',showN:null};
   addCopyNote();addCopyNote();G.phase='show';G.pt=-1;
@@ -755,7 +775,7 @@ function frame(now){
   if(G&&$('#sGame').classList.contains('show'))draw(now/1000);
   /* lights */
   let want=new Map();
-  if(now<celebrate&&now>=celebrate-1600){const p=1-(celebrate-now)/1600;for(let k=0;k<36;k++){const f=Math.abs(k/35-p);if(f<.25)want.set(48+k,k%12)}}
+  if(now<celebrate&&now>=celebrate-1600){const p=1-(celebrate-now)/1600,K=keyMax()-47;for(let k=0;k<K;k++){const f=Math.abs(k/(K-1)-p);if(f<.25)want.set(48+k,k%12)}}
   else if(now<celebrate)want=new Map();
   else if(introNotes)want=new Map(introNotes.map(n=>[n,pcOf(n)]));
   else if(G&&!G.paused)want=targets();
@@ -854,8 +874,9 @@ let pv=[];
 function stopPreview(){pv.forEach(clearTimeout);pv=[]}
 function openIntro(i){
   audio();
-  const l=LEVELS[i],nn=l.newN.map(parseNote),u=UNITS[l.unit];
-  const track=l.quiz?l.pool.map((x,k)=>({n:parseNote(x),b:k,d:1})):[...parseTrack(l.rh,'R'),...parseTrack(l.lh,'L')];
+  const l=LEVELS[i],u=UNITS[l.unit];
+  const track0=l.quiz?l.pool.map((x,k)=>({n:parseNote(x),b:k,d:1})):[...parseTrack(l.rh,'R'),...parseTrack(l.lh,'L')],shI=fitShift(track0.map(x=>x.n)),track=track0.map(x=>({...x,n:x.n+shI}));
+  const nn=l.newN.map(x=>parseNote(x)+shI);
   const all=track.map(x=>x.n),[lo,hi]=rangeOf(Math.min(...all),Math.max(...all));
   const used=new Set(all);
   const whites=[];for(let n=lo;n<=hi;n++)if(!isB(n))whites.push(n);
@@ -968,7 +989,11 @@ function labLog(t){const ts=(performance.now()/1000).toFixed(2);labLines.push(`[
 function labPort(){if(!access)return null;return [...access.outputs.values()].find(o=>o.id===$('#labPort').value)||null}
 function raw(a){const o=labPort();if(!o){labLog('✗ no output selected');return}try{o.send(a);labLog(`→ ${o.name}: ${hex(a)}`)}catch(e){labLog(`✗ ${o.name}: ${e.name} ${e.message}`)}}
 const H7=[0xF0,0x05,0x30,0x7F,0x7F,0x20,0x00];
+const P20=(lit)=>{const m=[0xF0,0x03,0x20,29];for(let k=0;k<29;k++)m.push(k,lit.includes(k)?1:0);m.push(0xF7);return m};
 const LAB=[
+ ['PopuPiano: middle C red','Uploads a red colour (CMD 1E), then lights C4 (key 12) and switches every other key off (CMD 20).',async()=>{raw([0xF0,0x03,0x1E,0x01,0x01,0x7F,0x00,0x00,0xF7]);await sleep(150);raw(P20([12]))}],
+ ['PopuPiano: C, E and G red','Lights a C chord: keys 12, 16 and 19.',async()=>{raw([0xF0,0x03,0x1E,0x01,0x01,0x7F,0x00,0x00,0xF7]);await sleep(150);raw(P20([12,16,19]))}],
+ ['PopuPiano: all keys off','CMD 20 with every key set to slot 0.',async()=>{raw(P20([]))}],
  ['RGB mode, middle C red','Enter LED mode 0F 01, wait 1 s, then light C (key 12) red with CMD 15.',async()=>{raw([...H7,0x0F,0x01,0xF7]);await sleep(1100);raw([...H7,0x15,1,1,0x7F,0,0,0,0,1,12,0xF7])}],
  ['Clear all keys (RGB)','Sends black to all 36 keys, one per message. Do the keys go dark?',async()=>{for(let k=0;k<36;k++){raw([...H7,0x15,1,0,0,0,0,0,0,1,k,0xF7]);await sleep(6)}}],
  ['Classic mode, middle C green','Enter mode 0F 05, then CMD 71 with note 60 and colour 7 (green).',async()=>{raw([...H7,0x0F,0x05,0xF7]);await sleep(300);raw([...H7,0x71,1,60,7,0xF7])}],

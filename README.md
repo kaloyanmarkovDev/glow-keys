@@ -1,6 +1,6 @@
 # Glow Keys
 
-A falling-notes piano game for kids, made for the **PartyKeys 36** light-up keyboard.
+A falling-notes piano game for kids, made for the **PartyKeys 36** and **PopuPiano** light-up keyboards.
 Notes fall onto the keys like in Guitar Hero, and the real keyboard lights up the key for each note just before it lands. There is no sheet music to read.
 
 **Play:** https://kaloyanmarkovdev.github.io/glow-keys/
