@@ -202,7 +202,7 @@ select,input[type=text]{min-height:44px;font-size:16px;border-radius:12px;backgr
 <div class="ov" id="oSet"><div class="card">
   <h2>Settings</h2>
   <div class="status" id="setStatus">Piano not connected yet.</div>
-  <div class="acts" style="margin-top:0"><button class="btn go" id="setConn">Connect piano</button><button class="btn" id="testLights">Test lights</button></div>
+  <div class="acts" style="margin-top:0"><button class="btn go" id="setConn">Connect piano</button><button class="btn" id="testLights">Test lights</button><button class="btn" id="openLab">Light lab</button></div>
   <div class="row2"><div><b>Light protocol</b><small>If “Test lights” does nothing, switch this and test again.</small></div>
     <select id="selProto"><option value="classic">Classic (0x71)</option><option value="rgb">RGB (0x15)</option></select></div>
   <div class="row2"><div><b>Light output</b><small>Which MIDI device gets the light messages.</small></div><select id="selOut"><option value="auto">Auto (PartyKeys)</option></select></div>
@@ -223,6 +223,23 @@ select,input[type=text]{min-height:44px;font-size:16px;border-radius:12px;backgr
   <input type="text" id="newName" maxlength="14" placeholder="Name" style="width:100%">
   <div class="avs" id="avPick"></div>
   <div class="acts"><button class="btn go" id="addProf">Add player</button><button class="btn" data-close>Close</button></div>
+</div></div>
+
+<style>
+.step{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid #2d3b8866}
+.step .n{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;background:#0e1440;font:800 18px "Baloo 2",sans-serif}
+.step small{display:block;color:var(--mute);font-size:14px}
+.step .btn{min-height:44px;padding:6px 14px}
+#labLog{background:#060a22;border-radius:12px;padding:10px;font-size:12px;max-height:180px;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:10px 0 0}
+</style>
+<div class="ov" id="oLab"><div class="card">
+  <h2>Light lab</h2>
+  <p>Press <b>Send</b> on one step at a time and watch the piano. Note which step makes a key light up, then press “Copy report” and paste it into your chat with Claude.</p>
+  <div class="status" id="labInfo"></div>
+  <div class="row2"><div><b>Send to</b><small>If there are two PartyKeys ports, try each one.</small></div><select id="labPort"></select></div>
+  <div id="labSteps"></div>
+  <pre id="labLog"></pre>
+  <div class="acts"><button class="btn" id="labCopy">Copy report</button><button class="btn gold" data-close>Done</button></div>
 </div></div>
 
 <script>
@@ -365,7 +382,7 @@ const LED={
   },
   off(){this.want=new Map();this.flush(true)},
   flush(force){
-    if(!ledOut||performance.now()<this.ready)return;
+    if(!ledOut||this.paused||performance.now()<this.ready)return;
     if(!force&&this.next-performance.now()>120)return; /* still sending the last batch */
     const ch=[];
     for(let n=48;n<=83;n++){let w=this.want.has(n)?this.want.get(n):-1;if(S.settings.proto!=='rgb'&&w>=12)w=-1;const s=this.sent.has(n)?this.sent.get(n):-1;if(w!==s)ch.push([n,w])}
@@ -423,6 +440,7 @@ function setConn(state,msg){
   $('#setStatus').textContent=msg;
 }
 function onMidi(e){
+  if(labOn)labLog('← '+(e.target&&e.target.name?e.target.name+': ':'')+hex(e.data));
   const [st,n,v]=e.data,c=st&0xF0;
   if(c===0x90&&v>0)noteOn(n,'midi');
   else if(c===0x80||(c===0x90&&v===0))noteOff(n);
@@ -941,6 +959,44 @@ $('#addProf').onclick=()=>{const name=$('#newName').value.trim()||`Player ${S.pr
   for(let n=n0;n<=n0+16;n++)if(isB(n)){const i=ws.indexOf(n-1);s+=`<rect x="${(i+1)*kw-kw*.31}" y="${ky}" width="${kw*.62}" height="62" rx="4" fill="#151a3a"/>`}
   svg.innerHTML=s;
 })();
+
+/* ===================== Light lab (troubleshooting) ===================== */
+let labOn=false;const labLines=[];
+const hex=a=>Array.from(a).map(x=>x.toString(16).padStart(2,'0')).join(' ');
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function labLog(t){const ts=(performance.now()/1000).toFixed(2);labLines.push(`[${ts}] ${t}`);if(labLines.length>300)labLines.shift();const el=$('#labLog');el.textContent=labLines.join('\n');el.scrollTop=el.scrollHeight}
+function labPort(){if(!access)return null;return [...access.outputs.values()].find(o=>o.id===$('#labPort').value)||null}
+function raw(a){const o=labPort();if(!o){labLog('✗ no output selected');return}try{o.send(a);labLog(`→ ${o.name}: ${hex(a)}`)}catch(e){labLog(`✗ ${o.name}: ${e.name} ${e.message}`)}}
+const H7=[0xF0,0x05,0x30,0x7F,0x7F,0x20,0x00];
+const LAB=[
+ ['RGB mode, middle C red','Enter LED mode 0F 01, wait 1 s, then light C (key 12) red with CMD 15.',async()=>{raw([...H7,0x0F,0x01,0xF7]);await sleep(1100);raw([...H7,0x15,1,1,0x7F,0,0,0,0,1,12,0xF7])}],
+ ['Clear all keys (RGB)','Sends black to all 36 keys, one per message. Do the keys go dark?',async()=>{for(let k=0;k<36;k++){raw([...H7,0x15,1,0,0,0,0,0,0,1,k,0xF7]);await sleep(6)}}],
+ ['Classic mode, middle C green','Enter mode 0F 05, then CMD 71 with note 60 and colour 7 (green).',async()=>{raw([...H7,0x0F,0x05,0xF7]);await sleep(300);raw([...H7,0x71,1,60,7,0xF7])}],
+ ['Classic after 0F 01, middle C blue','Mode 0F 01, wait 1 s, then CMD 71 note 60 colour 9 (blue).',async()=>{raw([...H7,0x0F,0x01,0xF7]);await sleep(1100);raw([...H7,0x71,1,60,9,0xF7])}],
+ ['Classic, address 3F, middle C purple','Same as Classic, but with byte 3F instead of 7F in the header.',async()=>{raw([0xF0,0x05,0x30,0x7F,0x3F,0x20,0x00,0x0F,0x05,0xF7]);await sleep(300);raw([0xF0,0x05,0x30,0x7F,0x3F,0x20,0x00,0x71,1,60,12,0xF7])}],
+ ['Key-index palette (CMD 14), middle C red','CMD 14 with key index 12, colour 1.',async()=>{raw([...H7,0x0F,0x05,0xF7]);await sleep(300);raw([...H7,0x14,1,12,1,0xF7])}],
+ ['Note-on light, middle C','Old style: a normal note-on message to the keyboard, held for 2 s.',async()=>{raw([0x90,60,0x40]);await sleep(2000);raw([0x80,60,0])}],
+ ['Ask the keyboard who it is','Sends the query message. Watch the log for a reply (lines starting with ←).',async()=>{raw([...H7,0x01,0xF7])}],
+ ['Hand lights back to the keyboard','Sends 0F 00 (leave LED mode).',async()=>{raw([...H7,0x0F,0x00,0xF7])}],
+ ['All off (CMD 71 00)','The global off command.',async()=>{raw([...H7,0x71,0x00,0xF7])}]
+];
+function openLab(){
+  labOn=true;LED.paused=true;
+  const ua=navigator.userAgent,cv=(/Chrome\/([\d.]+)/.exec(ua)||[])[1]||'?',os=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.platform||'?';
+  const outs=access?[...access.outputs.values()]:[],ins=access?[...access.inputs.values()]:[];
+  $('#labInfo').textContent=`Chrome ${cv} · ${os} · MIDI ${access?(access.sysexEnabled?'with SysEx':'WITHOUT SysEx (lights cannot work)'):'not connected yet: press Connect piano first'}\nOutputs: ${outs.map(o=>`${o.name} [${o.state}/${o.connection}]`).join(', ')||'none'}\nInputs: ${ins.map(i=>i.name).join(', ')||'none'}`;
+  $('#labInfo').style.whiteSpace='pre-wrap';
+  $('#labPort').innerHTML=outs.map(o=>`<option value="${esc(o.id)}">${esc(o.name)}</option>`).join('');
+  if(ledOut)$('#labPort').value=ledOut.id;
+  $('#labSteps').innerHTML=LAB.map(([t,d],i)=>`<div class="step"><span class="n">${i+1}</span><div><b>${esc(t)}</b><small>${esc(d)}</small></div><button class="btn" data-lab="${i}">Send</button></div>`).join('');
+  labLog(`Light lab opened. Chrome ${cv}, ${os}. Outputs: ${outs.map(o=>o.name).join(' | ')||'none'}`);
+  document.querySelectorAll('.ov').forEach(o=>o.classList.remove('show'));
+  $('#oLab').classList.add('show');
+}
+$('#openLab').onclick=openLab;
+$('#labSteps').onclick=async e=>{const b=e.target.closest('[data-lab]');if(!b)return;const i=+b.dataset.lab;labLog(`--- Step ${i+1}: ${LAB[i][0]}`);b.disabled=true;await LAB[i][2]();b.disabled=false};
+$('#labCopy').onclick=async()=>{const txt=$('#labInfo').textContent+'\n\n'+labLines.join('\n');try{await navigator.clipboard.writeText(txt);$('#labCopy').textContent='Copied!'}catch(e){const r=document.createRange();r.selectNodeContents($('#labLog'));const sel=getSelection();sel.removeAllRanges();sel.addRange(r);$('#labCopy').textContent='Selected: copy it'}setTimeout(()=>$('#labCopy').textContent='Copy report',2500)};
+new MutationObserver(()=>{if(labOn&&!$('#oLab').classList.contains('show')){labOn=false;LED.paused=false;if(ledOut)LED.init()}}).observe($('#oLab'),{attributes:true});
 
 renderHome();
 /* reconnect silently if this browser already allowed MIDI */
