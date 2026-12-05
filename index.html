@@ -206,6 +206,8 @@ select,input[type=text]{min-height:44px;font-size:16px;border-radius:12px;backgr
   <div class="row2"><div><b>Light protocol</b><small>If “Test lights” does nothing, switch this and test again.</small></div>
     <select id="selProto"><option value="classic">Classic (0x71)</option><option value="rgb">RGB (0x15)</option></select></div>
   <div class="row2"><div><b>Light output</b><small>Which MIDI device gets the light messages.</small></div><select id="selOut"><option value="auto">Auto (PartyKeys)</option></select></div>
+  <div class="row2"><div><b>Keyboard</b><small>“Auto” switches to 53 keys the first time you press a key on the extra left piece.</small></div>
+    <select id="selKb"><option value="auto">Auto</option><option value="one">One piece (C3 up)</option><option value="two">Two pieces, 53 keys (C1–E5)</option></select></div>
   <div class="row2"><div><b>Note names</b><small>Do Re Mi is what many music schools use.</small></div>
     <select id="selNames"><option value="let">C D E F G A B</option><option value="sol">Do Re Mi Fa Sol La Si</option></select></div>
   <div class="row2"><div><b>Names on the notes</b><small>Show the letter inside each falling gem.</small></div><button class="sw" role="switch" data-k="letters"></button></div>
@@ -492,6 +494,7 @@ function setConn(state,msg){
   $('#setStatus').textContent=msg;
 }
 function onMidi(e){
+  {const d=e.data;if((d[0]&0xF0)===0x90&&d[2]>0&&d[1]<48&&d[1]>=24&&(S.settings.kb||'auto')==='auto'&&!(S.settings.seenLow<=24)){S.settings.seenLow=24;save();if($('#oSet').classList.contains('show'))openSettings()}}
   if(labOn){const d=e.data,c0=d[0]&0xF0;labLog('← '+(e.target&&e.target.name?e.target.name+': ':'')+hex(d)+((c0===0x90&&d[2]>0)?`   KEY PRESSED: note ${d[1]} = ${LET[pcOf(d[1])]}${Math.floor(d[1]/12)-1}`:''))}
   const [st,n,v]=e.data,c=st&0xF0;
   if(c===0x90&&v>0)noteOn(n,'midi');
@@ -506,8 +509,12 @@ const pressed=new Map(),fx=[],pops=[],bubbles=[],flash=new Map();
 const SKY=Array.from({length:70},()=>({x:Math.random(),y:Math.random(),r:Math.random()*1.6+.3,p:Math.random()*6}));
 const WIN=.3,PERF=.11,LEAD=2.5;
 
+/* Keyboard layout: a PopuPiano can have an extra piece joined on the left (C1–B2, notes 24–47; its lights can't be reached yet).
+   With it, left-hand parts move down an octave onto the left piece. */
+const kbLow=()=>{const k=S.settings.kb||'auto';if(k==='two')return 24;if(k==='one')return 48;return S.settings.seenLow||48};
+const handShift=(x)=>x.hand==='L'&&kbLow()<=36&&x.n-12>=kbLow()?-12:0;
 function fitShift(ns){const mx=Math.max(...ns),mn=Math.min(...ns);return mx>keyMax()&&mn-12>=48?-12:0}
-function rangeOf(a,b){let lo=Math.min(48,a-pcOf(a)),hi=Math.max(keyMax(),b+(isB(b)?1:0));return [lo,hi]} /* always the whole real keyboard */
+function rangeOf(a,b){let lo=Math.min(kbLow(),a-pcOf(a)),hi=Math.max(keyMax(),b+(isB(b)?1:0));return [lo,hi]} /* always the whole real keyboard */
 function layout(){
   const r=cv.getBoundingClientRect(),d=Math.min(2,window.devicePixelRatio||1);
   W=r.width;H=r.height;if(!W||!H)return;
@@ -539,14 +546,14 @@ const pop=(txt,n,c='#fff')=>{const k=laneOf(n);pops.push({txt,x:k?k.x+k.w/2:W/2,
 function startSong(i){
   const lv=LEVELS[i],sec=60/(lv.bpm*SPEEDS[S.settings.speed].f);
   const raw0=[...parseTrack(lv.rh,'R'),...parseTrack(lv.lh,'L')],sh=fitShift(raw0.map(x=>x.n));
-  const notes=raw0.map(x=>({n:x.n+sh,t:Math.round(x.b*sec*1000)/1000,d:x.d*sec,hand:x.hand,res:null,rt:0}));
+  const notes=raw0.map(x=>({n:x.n+sh+handShift(x),t:Math.round(x.b*sec*1000)/1000,d:x.d*sec,hand:x.hand,res:null,rt:0}));
   notes.sort((a,b)=>a.t-b.t||a.n-b.n);
   const ns=notes.map(x=>x.n),[lo,hi]=rangeOf(Math.min(...ns),Math.max(...ns));
   G={mode:'song',i,lv,lo,hi,notes,t:-3,win:lv.unit>=ADV?.22:.28,wait:lv.exam?false:S.settings.wait,exam:!!lv.exam,score:0,combo:0,maxCombo:0,hits:0,perfect:0,misses:0,mistakes:0,over:false,paused:false,end:Math.max(...notes.map(x=>x.t+x.d)),N:notes.length,idle:0,lastHit:new Map()};
   openGame(lv.title);
 }
 function startQuiz(i){
-  const lv=LEVELS[i],pool0=lv.pool.map(parseNote),pool=pool0.map(n=>n+fitShift(pool0)),[lo,hi]=rangeOf(Math.min(...pool),Math.max(...pool));
+  const lv=LEVELS[i],pool0=lv.pool.map(parseNote),pool=pool0.map(n=>n+fitShift(pool0)+(lv.low&&kbLow()<=36?-12:0)),[lo,hi]=rangeOf(Math.min(...pool),Math.max(...pool));
   G={mode:'quiz',i,lv,lo,hi,pool,q:0,total:10,cur:null,tries:0,mistakes:0,score:0,combo:0,maxCombo:0,paused:false,over:false,N:10};
   nextQuiz();openGame(lv.title);
 }
@@ -560,7 +567,7 @@ function quizHit(n){
   }else{G.tries++;G.mistakes++;G.combo=0;flash.set(n,performance.now());boop()}
   hud();
 }
-function startFree(){G={mode:'free',lo:48,hi:isPopu()?76:83,score:0,combo:0,paused:false,over:false,count:0};openGame('Free Play')}
+function startFree(){G={mode:'free',lo:kbLow(),hi:keyMax(),score:0,combo:0,paused:false,over:false,count:0};openGame('Free Play')}
 function startCopy(){
   G={mode:'copy',lo:48,hi:keyMax(),pool:[60,62,64,65,67],seq:[],phase:'wait',pt:0,idx:0,round:0,lives:3,score:0,combo:0,paused:false,over:false,msg:'Watch and listen…',showN:null};
   addCopyNote();addCopyNote();G.phase='show';G.pt=-1;
@@ -791,6 +798,7 @@ function drawKeys(T,now){
     if(t&&!on){cx.shadowColor=col(n);cx.shadowBlur=24;cx.fillStyle=col(n,60,.9);cx.fillRect(k.x+3,kbY+2,k.w-6,6);cx.shadowBlur=0}
     if(showLbl&&k.w>22){const r=Math.min(k.w*.28,14);cx.fillStyle=col(n,60);cx.beginPath();cx.arc(k.x+k.w/2,H-r-10,r,0,7);cx.fill();cx.fillStyle='#0a0f2c';cx.font=`800 ${Math.round(r*(nm(n).length>2?.75:1.1))}px "Baloo 2",sans-serif`;cx.textAlign='center';cx.textBaseline='middle';cx.fillText(nm(n),k.x+k.w/2,H-r-9)}
   }
+  if(G.lo<48&&KEYS.has(48)){const x=KEYS.get(48).x;cx.fillStyle='#0a0f2c';cx.fillRect(x-3,kbY,6,kbH);cx.fillStyle='#ffffff10';cx.fillRect(x-1,0,2,kbY)} /* gap between the two keyboard pieces */
   for(const [n,k] of KEYS){
     if(!k.b)continue;
     const on=pressed.has(n),v=T.get(n),t=v!=null&&v<12,soft=v!=null&&v>=12,bad=now-(flash.get(n)||0)<300,h=kbH*.62;
@@ -909,7 +917,7 @@ function stopPreview(){pv.forEach(clearTimeout);pv=[]}
 function openIntro(i){
   audio();
   const l=LEVELS[i],u=UNITS[l.unit];
-  const track0=l.quiz?l.pool.map((x,k)=>({n:parseNote(x),b:k,d:1})):[...parseTrack(l.rh,'R'),...parseTrack(l.lh,'L')],shI=fitShift(track0.map(x=>x.n)),track=track0.map(x=>({...x,n:x.n+shI}));
+  const track0=l.quiz?l.pool.map((x,k)=>({n:parseNote(x),b:k,d:1})):[...parseTrack(l.rh,'R'),...parseTrack(l.lh,'L')],shI=fitShift(track0.map(x=>x.n)),track=track0.map(x=>({...x,n:x.n+shI+(l.quiz?(l.low&&kbLow()<=36?-12:0):handShift(x))}));
   const nn=l.newN.map(x=>parseNote(x)+shI);
   const all=track.map(x=>x.n),[lo,hi]=rangeOf(Math.min(...all),Math.max(...all));
   const used=new Set(all);
@@ -967,6 +975,7 @@ $('#setConn').onclick=connect;
 
 /* settings */
 function openSettings(){
+  $('#selKb').value=S.settings.kb||'auto';
   $('#selProto').value=S.settings.proto;$('#selNames').value=S.settings.names;
   document.querySelectorAll('.sw').forEach(b=>b.setAttribute('aria-checked',!!S.settings[b.dataset.k]));
   $('#oSet').classList.add('show');
@@ -974,6 +983,7 @@ function openSettings(){
 $('#setBtn').onclick=openSettings;
 document.querySelectorAll('.sw').forEach(b=>b.onclick=()=>{const k=b.dataset.k;S.settings[k]=!S.settings[k];b.setAttribute('aria-checked',S.settings[k]);save();renderMap()});
 $('#selProto').onchange=e=>{LED.off();S.settings.proto=e.target.value;S.settings.protoChosen=true;save();LED.init()};
+$('#selKb').onchange=e=>{S.settings.kb=e.target.value;if(e.target.value!=='two')S.settings.seenLow=e.target.value==='one'?0:S.settings.seenLow;save();renderMap()};
 $('#selNames').onchange=e=>{S.settings.names=e.target.value;save();renderMap()};
 $('#selOut').onchange=e=>{LED.off();S.settings.out=e.target.value;save();ledOut=null;scan()};
 $('#testLights').onclick=()=>{
