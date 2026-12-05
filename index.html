@@ -345,31 +345,35 @@ const HDR=[0xF0,0x05,0x30,0x7F,0x7F,0x20,0x00];
 const enc=v=>[Math.floor(v/128),v%128];
 const SOFT=.12; /* brightness of the 'coming next' glow */
 let access=null,ledOut=null,midiState='none';
+/* Verified on hardware (teaqu/synthesia-partykeys-bridge): enter LED mode with 0F 01, wait ~1 s,
+   then RGB = one key per CMD 0x15 frame; palette = CMD 0x71 with at most 3 note/slot pairs.
+   Every frame is paced, keys are switched off one by one, and the global 71 00 is never sent. */
+const PAL_SLOT=[1,1,3,3,5,7,7,8,8,9,9,12];
 const LED={
-  sent:new Map(),want:new Map(),
-  send(a){if(ledOut)try{ledOut.send(a)}catch(e){}},
-  init(){this.send(S.settings.proto==='rgb'?[...HDR,0x0F,0x01,0xF7]:[...HDR,0x0F,0x05,0xF7]);this.off()},
-  off(){
-    this.send([...HDR,0x71,0x00,0xF7]);
-    if(S.settings.proto==='rgb')this.rgb([{c:[0,0,0],keys:[...Array(36).keys()]}]);
-    this.sent.clear();
-  },
-  rgb(groups){
-    let cur=[],size=10;
-    const out=()=>{if(cur.length){const m=[...HDR,0x15,cur.length];cur.forEach(g=>m.push(...g));m.push(0xF7);this.send(m)}cur=[];size=10};
-    for(const g of groups){const keys=g.keys.slice();while(keys.length){const room=90-size-7;if(room<1){out();continue}const take=keys.splice(0,Math.min(room,36));const bytes=[...enc(g.c[0]),...enc(g.c[1]),...enc(g.c[2]),take.length,...take];cur.push(bytes);size+=bytes.length}}
-    out();
-  },
-  flush(){
+  sent:new Map(),want:new Map(),ready:0,next:0,count:0,
+  send(a){
     if(!ledOut)return;
+    const now=performance.now(),at=Math.max(now,this.next);
+    this.next=at+(S.settings.proto==='rgb'?4:10);
+    try{ledOut.send(a,at);this.count++}catch(e){}
+  },
+  init(){
+    if(!ledOut)return;
+    this.send([...HDR,0x0F,0x01,0xF7]);
+    this.ready=performance.now()+1100;
+    this.sent=new Map();for(let n=48;n<=83;n++)this.sent.set(n,-2); /* unknown: clear each key once ready */
+  },
+  off(){this.want=new Map();this.flush(true)},
+  flush(force){
+    if(!ledOut||performance.now()<this.ready)return;
+    if(!force&&this.next-performance.now()>120)return; /* still sending the last batch */
     const ch=[];
-    for(let n=48;n<=83;n++){const w=this.want.has(n)?this.want.get(n):-1,s=this.sent.has(n)?this.sent.get(n):-1;if(w!==s)ch.push([n,w])}
+    for(let n=48;n<=83;n++){let w=this.want.has(n)?this.want.get(n):-1;if(S.settings.proto!=='rgb'&&w>=12)w=-1;const s=this.sent.has(n)?this.sent.get(n):-1;if(w!==s)ch.push([n,w])}
     if(!ch.length)return;
     if(S.settings.proto==='rgb'){
-      const by=new Map();for(const [n,w] of ch){if(!by.has(w))by.set(w,[]);by.get(w).push(n-48)}
-      this.rgb([...by].map(([w,keys])=>({c:w<0?[0,0,0]:w>=12?rgbOf(w-12).map(v=>Math.round(v*SOFT)):rgbOf(w),keys})));
+      for(const [n,w] of ch){const c=w<0?[0,0,0]:w>=12?rgbOf(w-12).map(v=>Math.round(v*SOFT)):rgbOf(w);this.send([...HDR,0x15,1,...enc(c[0]),...enc(c[1]),...enc(c[2]),1,n-48,0xF7])}
     }else{
-      for(let i=0;i<ch.length;i+=8){const part=ch.slice(i,i+8),m=[...HDR,0x71,part.length];for(const [n,w] of part)m.push(n,w<0||w>=12?0:CLASSIC[w]);m.push(0xF7);this.send(m)}
+      for(let i=0;i<ch.length;i+=3){const part=ch.slice(i,i+3),m=[...HDR,0x71,part.length];for(const [n,w] of part)m.push(n,w<0?0:PAL_SLOT[w]);m.push(0xF7);this.send(m)}
     }
     for(const [n,w] of ch){if(w<0)this.sent.delete(n);else this.sent.set(n,w)}
   }
@@ -733,7 +737,8 @@ function frame(now){
   if(G&&$('#sGame').classList.contains('show'))draw(now/1000);
   /* lights */
   let want=new Map();
-  if(now<celebrate){const p=1-(celebrate-now)/1600;for(let k=0;k<36;k++){const f=Math.abs(k/35-p);if(f<.25)want.set(48+k,k%12)}}
+  if(now<celebrate&&now>=celebrate-1600){const p=1-(celebrate-now)/1600;for(let k=0;k<36;k++){const f=Math.abs(k/35-p);if(f<.25)want.set(48+k,k%12)}}
+  else if(now<celebrate)want=new Map();
   else if(introNotes)want=new Map(introNotes.map(n=>[n,pcOf(n)]));
   else if(G&&!G.paused)want=targets();
   LED.want=want;
@@ -900,8 +905,9 @@ $('#selNames').onchange=e=>{S.settings.names=e.target.value;save();renderMap()};
 $('#selOut').onchange=e=>{LED.off();S.settings.out=e.target.value;save();ledOut=null;scan()};
 $('#testLights').onclick=()=>{
   if(!ledOut){$('#setStatus').textContent='No light output yet. Press “Connect piano” first.';return}
-  LED.init();celebrate=performance.now()+1600;
-  $('#setStatus').textContent='A rainbow should sweep across the keys now. Nothing? Switch “Light protocol” and test again.';
+  LED.count=0;LED.init();celebrate=LED.ready+1600;
+  $('#setStatus').textContent=`Testing ${S.settings.proto==='rgb'?'RGB':'Classic'} lights on “${ledOut.name}”. In about a second a rainbow should sweep from left to right across the keys. Nothing? Switch “Light protocol” and test again.`;
+  setTimeout(()=>{$('#setStatus').textContent+=` (${LED.count} light messages sent.)`},3200);
 };
 $('#resetProg').onclick=e=>{
   const b=e.currentTarget;
