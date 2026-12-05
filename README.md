@@ -6,7 +6,7 @@ Notes fall onto the keys like in Guitar Hero, and the real keyboard lights up th
 **Play:** https://kaloyanmarkovdev.github.io/glow-keys/
 
 ## What's inside
-- **Song Journey:** 14 units (C D E; F and G; A, B and high C; left hand; chords; two hands; black keys; techniques; G position; rhythm; busy left hand; melody and chords; scales and arpeggios; famous classics). Each unit has lessons, a "Note detective" quiz, and an exam. Pass the exam with 2★ to open the next unit.
+- **Song Journey:** 17 units (C D E; F and G; A, B and high C; left hand; chords; two hands; black keys; techniques; three "hold the note" units; G position; rhythm; busy left hand; melody and chords; scales and arpeggios; famous classics). Each unit has lessons, a "Note detective" quiz, and an exam. Pass the exam with 2★ to open the next unit.
 - **Copy Cat:** the piano plays a tune and the child plays it back.
 - **Free Play:** every key shoots out colours.
 - Separate profiles for each child. Progress is saved in this browser.
