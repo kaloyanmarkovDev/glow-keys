@@ -521,6 +521,7 @@ const LED={
 setInterval(()=>LED.flush(),40);
 
 const isPK=o=>/partykey|popu|sam5704|partystudio/i.test(o.name||'');
+let connecting=false;
 async function connect(){
   audio();
   if(!navigator.requestMIDIAccess){setConn('none','This browser can’t talk to MIDI keyboards. Use Chrome or Edge on a computer or Android. On-screen keys still work.');openSettings();return}
@@ -528,6 +529,9 @@ async function connect(){
     setConn('none','Chrome only lets a page use MIDI keyboards when the game is opened from a web address (https://…), not from a downloaded file. On a phone or tablet, open the game from its web link. On a computer, close this tab and double-click “Start Glow Keys” (Windows: the .bat file, Mac: the .command file) in the same folder. It opens the game at a localhost address where Chrome asks for permission to use the piano. Click Allow.');
     openSettings();
   }
+  if(connecting)return;connecting=true;
+  /* close any earlier connection first, otherwise every key press arrives once per connection */
+  if(access){for(const i of access.inputs.values())i.onmidimessage=null;access.onstatechange=null}
   let why='';
   try{access=await navigator.requestMIDIAccess({sysex:true})}
   catch(e){
@@ -536,9 +540,10 @@ async function connect(){
     catch(e2){
       access=null;
       if(location.protocol==='https:'||/^(localhost|127\.0\.0\.1)$/.test(location.hostname))setConn('none',`Chrome said no to the piano (${why}). Click the icon left of the address bar → Site settings → set “MIDI device control & reprogram” to Allow, reload the page and press Connect again. If this page is inside claude.ai, use the downloaded game with its “Start Glow Keys” launcher instead.`);
-      openSettings();return;
+      openSettings();connecting=false;return;
     }
   }
+  connecting=false;
   access.onstatechange=scan;scan();
   if(midiState!=='lit')openSettings();
 }
@@ -562,11 +567,12 @@ function setConn(state,msg){
   $('#connLbl').textContent=state==='lit'?'Piano lights on':state==='half'?'Keyboard on':'Connect piano';
   $('#setStatus').textContent=msg;
 }
+const lastOn=new Map();
 function onMidi(e){
   {const d=e.data;if((d[0]&0xF0)===0x90&&d[2]>0&&d[1]<48&&d[1]>=24&&(S.settings.kb||'auto')==='auto'&&!(S.settings.seenLow<=24)){S.settings.seenLow=24;save();if($('#oSet').classList.contains('show'))openSettings()}}
   if(labOn){const d=e.data,c0=d[0]&0xF0;labLog('← '+(e.target&&e.target.name?e.target.name+': ':'')+hex(d)+((c0===0x90&&d[2]>0)?`   KEY PRESSED: note ${d[1]} = ${LET[pcOf(d[1])]}${Math.floor(d[1]/12)-1}`:''))}
   const [st,n,v]=e.data,c=st&0xF0;
-  if(c===0x90&&v>0)noteOn(n,'midi');
+  if(c===0x90&&v>0){const now=performance.now();if(now-(lastOn.get(n)||-1e9)<35)return;lastOn.set(n,now);noteOn(n,'midi')} /* ignore duplicate copies of one press */
   else if(c===0x80||(c===0x90&&v===0))noteOff(n);
 }
 
